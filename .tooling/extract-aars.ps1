@@ -35,8 +35,12 @@ foreach ($w in $want) {
     # Gradle's cache keeps the group id dotted (unlike Maven's slash form).
     $adir = Join-Path (Join-Path $m $group) $art
     if (-not (Test-Path $adir)) { Write-Host "missing artifact: $w" -ForegroundColor DarkYellow; continue }
-    # highest version
-    $ver = Get-ChildItem $adir -Directory | Sort-Object Name -Descending | Select-Object -First 1
+    # highest version, parsed as System.Version.
+    # Plain string sort would put "1.7.5" above "1.12.1" (and "1.3.1" above "1.4.0"), which picks
+    # the wrong jars as soon as the Gradle cache holds more than one version of a module.
+    $ver = Get-ChildItem $adir -Directory |
+        Sort-Object { $v = $null; if ([version]::TryParse($_.Name, [ref]$v)) { $v } else { [version]'0.0.0' } } -Descending |
+        Select-Object -First 1
     $aar = Get-ChildItem $ver.FullName -Recurse -Filter '*.aar' -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notmatch '-(sources|javadoc)' } | Select-Object -First 1
     $name = "$art-$($ver.Name)"

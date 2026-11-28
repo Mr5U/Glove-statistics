@@ -2,7 +2,6 @@ package com.mr5u.glovestatistics
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,9 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -373,63 +370,49 @@ fun GloveDialog(
     )
 }
 
-/** 修改一条家里手套记录：换种类、改数量。 */
+/**
+ * 修改一条家里手套记录：**只改数量**。
+ *
+ * 种类和单价是这一笔账的「身份」和当时的单价快照，记错账时绝大多数情况只是数量记错了。
+ * 故意不提供改种类 / 改单价：
+ *  - 改单价会让过去的收入口径跟着变，等于偷偷改账；
+ *  - 换种类应该删掉这条再按正确种类记，否则「当天合计」到底算哪一笔会说不清。
+ */
 @Composable
 fun EditHomeDialog(
     record: HomeWork,
-    gloveNames: List<String>,
     onDismiss: () -> Unit,
-    onSave: (gloveName: String, unitPrice: Double, quantity: Int) -> Unit,
+    onSave: (quantity: Int) -> Unit,
 ) {
-    var name by remember { mutableStateOf(record.gloveName) }
-    var price by remember { mutableStateOf(Fmt.money(record.unitPrice)) }
     var quantity by remember { mutableStateOf(record.quantity.toString()) }
-    val chipScroll = rememberScrollState()
 
-    val parsedPrice = price.toDoubleOrNull()
     val parsedQuantity = quantity.toIntOrNull()
-    val valid = name.isNotBlank() && parsedPrice != null && parsedPrice >= 0 && parsedQuantity != null && parsedQuantity > 0
+    val valid = parsedQuantity != null && parsedQuantity > 0
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("修改手套记录（当天合计）") },
+        title = { Text("修改数量（当天合计）") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("手套种类") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (gloveNames.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(chipScroll),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        gloveNames.forEach { candidate ->
-                            Card(
-                                modifier = Modifier.clickable { name = candidate },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (candidate == name) {
-                                        HomeGreen.copy(alpha = 0.15f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    },
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                            ) { Text(candidate, Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) }
-                        }
+                // 只读信息：让你清楚改的是哪一笔账。
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("手套种类　${record.gloveName}", fontWeight = FontWeight.Medium)
+                        Text(
+                            "当天单价　${Fmt.yuan(record.unitPrice)} / 双　·　当前 ${record.quantity} 双",
+                            color = MutedInk,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "种类和单价保持不变，只改数量。",
+                            color = MutedInk,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
-                OutlinedTextField(
-                    value = price,
-                    onValueChange = { price = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("当天单价（元 / 双）") },
-                    singleLine = true,
-                    keyboardOptions = MoneyKeys,
-                    modifier = Modifier.fillMaxWidth(),
-                )
                 OutlinedTextField(
                     value = quantity,
                     onValueChange = { quantity = it.filter(Char::isDigit) },
@@ -444,7 +427,7 @@ fun EditHomeDialog(
         confirmButton = {
             TextButton(
                 enabled = valid,
-                onClick = { onSave(name.trim(), parsedPrice ?: 0.0, parsedQuantity ?: 0) },
+                onClick = { onSave(parsedQuantity ?: 0) },
             ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },

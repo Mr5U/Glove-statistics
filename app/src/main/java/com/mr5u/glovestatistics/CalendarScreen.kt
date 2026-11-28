@@ -45,6 +45,7 @@ private val WEEK_LABELS = listOf("一", "二", "三", "四", "五", "六", "日"
 @Composable
 fun CalendarScreen(
     vm: WorkViewModel,
+    onMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var month by remember { mutableStateOf(YearMonth.now()) }
@@ -166,11 +167,19 @@ fun CalendarScreen(
     editingHome?.let { target ->
         EditHomeDialog(
             record = target,
-            gloveNames = vm.gloves.map { it.name },
             onDismiss = { editingHome = null },
-            onSave = { name, price, quantity ->
-                vm.updateHome(target, name, price, quantity)
+            onSave = { quantity ->
+                // 只改数量；种类与当天单价保持原样，由 ViewModel 按组改写底层可能的多条记录。
+                // 返回 false 说明这条已经在别处被删掉了，必须告诉用户，不能像以前那样静默无事。
+                val ok = vm.updateHome(target, quantity)
                 editingHome = null
+                onMessage(
+                    if (ok) {
+                        "已修改：${target.gloveName} 共 $quantity 双（单价 ${Fmt.yuan(target.unitPrice)}）"
+                    } else {
+                        "这条记录已经不在了（可能刚被删过），请重新打开当天明细"
+                    },
+                )
             },
         )
     }
@@ -178,12 +187,20 @@ fun CalendarScreen(
     deletingHome?.let { target ->
         ConfirmDialog(
             title = "删除这条手套记录？",
-            message = "${target.gloveName} × ${target.quantity} 双，收入 ${Fmt.yuan(target.income)}。删除后本月合计会同步变化。",
+            message = "${target.gloveName} × ${target.quantity} 双，收入 ${Fmt.yuan(target.income)}。" +
+                "删除会把当天这个种类、这个单价的记录一起清掉，本月合计会同步变化。",
             confirmLabel = "删除",
             onDismiss = { deletingHome = null },
             onConfirm = {
-                vm.deleteHome(target)
+                val ok = vm.deleteHome(target)
                 deletingHome = null
+                onMessage(
+                    if (ok) {
+                        "已删除：${target.gloveName} × ${target.quantity} 双"
+                    } else {
+                        "这条记录已经不在了（可能刚被删过），请重新打开当天明细"
+                    },
+                )
             },
         )
     }

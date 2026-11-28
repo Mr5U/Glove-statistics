@@ -27,20 +27,56 @@ function Find-Jar([string]$group, [string]$artifact, [string]$version) {
     return $jar.FullName
 }
 
-$kotlinVersion = '2.2.21'
-$compiler = Find-Jar 'org.jetbrains.kotlin' 'kotlin-compiler-embeddable' $kotlinVersion
-$stdlib = Find-Jar 'org.jetbrains.kotlin' 'kotlin-stdlib' $kotlinVersion
-if (-not $stdlib) { $stdlib = Find-Jar 'org.jetbrains.kotlin' 'kotlin-stdlib' '1.9.23' }
-$reflect = Find-Jar 'org.jetbrains.kotlin' 'kotlin-reflect' $kotlinVersion
-if (-not $reflect) { $reflect = Find-Jar 'org.jetbrains.kotlin' 'kotlin-reflect' '1.9.23' }
-$trove = Find-Jar 'org.jetbrains.intellij.deps' 'trove4j' '1.0.20200330'
-$daemon = Find-Jar 'org.jetbrains.kotlin' 'kotlin-daemon-embeddable' $kotlinVersion
-$annotations = Find-Jar 'org.jetbrains' 'annotations' '13.0'
-# The Kotlin compiler itself needs coroutines on its own classpath.
-$coroutines = Find-Jar 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.6.4'
-if (-not $coroutines) { $coroutines = Find-Jar 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.10.2' }
+# Pick a version "close to" the wanted one: exact if present, else the highest version that is
+# NOT newer than the wanted one, else the newest available. Gradle's cache cleanup deletes
+# versions the project no longer resolves, so hard-coded versions can vanish after a `gradlew`
+# build. Newer is not always safe: kotlin-reflect 2.4.0 cannot be loaded by the 2.2.21 compiler.
+function Find-JarNear([string]$group, [string]$artifact, [string]$wanted) {
+    $dir = Join-Path (Join-Path $m $group) $artifact
+    if (-not (Test-Path $dir)) { return $null }
+    $max = $null
+    [void][version]::TryParse($wanted, [ref]$max)
+    $candidates = @()
+    foreach ($ver in Get-ChildItem $dir -Directory) {
+        $v = $null
+        if (-not [version]::TryParse($ver.Name, [ref]$v)) { continue }
+        $jar = Get-ChildItem $ver.FullName -Recurse -Filter '*.jar' |
+            Where-Object { $_.Name -notmatch '-(sources|javadoc)\.jar$' } |
+            Select-Object -First 1
+        if ($jar) { $candidates += [pscustomobject]@{ Version = $v; Path = $jar.FullName } }
+    }
+    if (-not $candidates) { return $null }
+    if ($max) {
+        $exact = $candidates | Where-Object { $_.Version -eq $max } | Select-Object -First 1
+        if ($exact) { return $exact.Path }
+        $below = $candidates | Where-Object { $_.Version -le $max } | Sort-Object Version -Descending | Select-Object -First 1
+        if ($below) { return $below.Path }
+    }
+    return ($candidates | Sort-Object Version -Descending | Select-Object -First 1).Path
+}
 
-if (-not $compiler) { throw "kotlin-compiler-embeddable $kotlinVersion not found in the Gradle cache" }
+function Get-JarVersion([string]$path) {
+    $m2 = [regex]::Match([System.IO.Path]::GetFileName($path), '-(\d+\.\d+(?:\.\d+)?[^/\\]*)\.jar$')
+    if ($m2.Success) { return $m2.Groups[1].Value }
+    return $null
+}
+
+# The compiler version pin is a preference, not a requirement; everything else follows it,
+# so the compiler / stdlib / reflect / daemon set stays mutually compatible.
+$kotlinVersion = '2.2.21'
+$compiler = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-compiler-embeddable' $kotlinVersion
+if (-not $compiler) { throw 'kotlin-compiler-embeddable not found in the Gradle cache' }
+$resolvedKotlin = Get-JarVersion $compiler
+if (-not $resolvedKotlin) { $resolvedKotlin = $kotlinVersion }
+
+$stdlib = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-stdlib' $resolvedKotlin
+$reflect = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-reflect' $resolvedKotlin
+$trove = Find-JarNear 'org.jetbrains.intellij.deps' 'trove4j' '1.0.20200330'
+$daemon = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-daemon-embeddable' $resolvedKotlin
+$annotations = Find-JarNear 'org.jetbrains' 'annotations' '13.0'
+# The Kotlin compiler itself needs coroutines on its own classpath.
+$coroutines = Find-JarNear 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.9.0'
+
 if (-not $stdlib) { throw 'kotlin-stdlib not found in the Gradle cache' }
 
 $compilerJars = @($compiler, $stdlib, $reflect, $trove, $daemon, $annotations, $coroutines) |

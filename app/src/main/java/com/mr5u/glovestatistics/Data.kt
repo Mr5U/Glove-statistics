@@ -69,21 +69,31 @@ class WorkViewModel(application: Application) : AndroidViewModel(application) {
         persistAndBackup()
     }
 
-    fun updateHome(target: HomeWork, gloveName: String, unitPrice: Double, quantity: Int) {
-        if (quantity <= 0) return
-        val index = homeWork.indexOf(target)
-        if (index < 0) return
-        homeWork = homeWork.toMutableList().also {
-            it[index] = it[index].copy(gloveName = gloveName, unitPrice = unitPrice, quantity = quantity)
-        }
+    /**
+     * 修改界面上的「一行」记录：**只改数量**，种类与当天单价（单价快照）保持不变。
+     *
+     * [target] 是合并后的展示行，**不能**拿它去 `indexOf` 原始列表：同一天记过两次时
+     * 合并行的数量是两行之和，永远匹配不上，那正是以前「点了没反应」的原因。
+     * 这里按 [HomeKey] 整组改写，见 [updateHomeGroup]。
+     *
+     * 返回 false 表示这一组已经不在了（比如在别的页面删过），界面据此提示用户。
+     */
+    fun updateHome(target: HomeWork, quantity: Int): Boolean {
+        if (quantity <= 0) return false
+        val key = target.key()
+        if (homeWork.none { it.belongsTo(key) }) return false
+        homeWork = updateHomeGroup(homeWork, key, key.gloveName, key.unitPrice, quantity).sortedBy { it.date }
         persistAndBackup()
+        return true
     }
 
-    fun deleteHome(target: HomeWork) {
-        val index = homeWork.indexOf(target)
-        if (index < 0) return
-        homeWork = homeWork.toMutableList().also { it.removeAt(index) }
+    /** 删除界面上的「一行」= 这一组（同一天 + 同种类 + 同单价）的原始行全部删掉。 */
+    fun deleteHome(target: HomeWork): Boolean {
+        val key = target.key()
+        if (homeWork.none { it.belongsTo(key) }) return false
+        homeWork = deleteHomeGroup(homeWork, key)
         persistAndBackup()
+        return true
     }
 
     /** 覆盖式恢复：用备份文件里的全部数据替换当前数据。 */

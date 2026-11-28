@@ -101,7 +101,7 @@ private fun GloveApp(vm: WorkViewModel = viewModel<WorkViewModel>()) {
                 modifier = content,
             )
 
-            Tab.RECORDS -> CalendarScreen(vm = vm, modifier = content)
+            Tab.RECORDS -> CalendarScreen(vm = vm, onMessage = notify, modifier = content)
 
             Tab.LIBRARY -> LibraryScreen(vm = vm, modifier = content)
 

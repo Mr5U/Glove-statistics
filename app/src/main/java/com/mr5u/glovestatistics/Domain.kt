@@ -94,6 +94,52 @@ fun mergeHomeWork(records: List<HomeWork>): List<HomeWork> =
         }
         .sortedWith(compareBy({ it.date }, { it.gloveName }, { it.unitPrice }))
 
+// -------------------------------------------------------------- 单行记录的定位与整组改写
+
+/**
+ * 界面上一行（同一天 + 同种类 + 同单价）在**原始数据**里的定位键。
+ *
+ * 为什么要单独定义：界面上的那一行是 [mergeHomeWork] 合并后的合计，它并不等于原始列表里的
+ * 任意一个元素。同一天同一手套同一单价记过两次时，合并行的数量是两行之和，
+ * 用 `list.indexOf(合并行)` 永远返回 -1——这正是「改 / 删点了没反应」的根因。
+ * 所以修改与删除都必须按这个键整组处理，而不是按对象本身去匹配。
+ */
+data class HomeKey(val date: String, val gloveName: String, val unitPrice: Double)
+
+/** 一条记录属于哪个定位键。 */
+fun HomeWork.key(): HomeKey = HomeKey(date, gloveName, unitPrice)
+
+/** 这条记录是否属于 [key] 这一组。 */
+fun HomeWork.belongsTo(key: HomeKey): Boolean =
+    date == key.date && gloveName == key.gloveName && unitPrice == key.unitPrice
+
+/**
+ * 删除一整组：界面上一行的「删」= 同一天同种类同单价的全部原始行一起删。
+ *
+ * 只删掉其中一行是错的：剩下的行还会被合并回来，用户会觉得「删了又回来了」。
+ */
+fun deleteHomeGroup(records: List<HomeWork>, key: HomeKey): List<HomeWork> =
+    records.filterNot { it.belongsTo(key) }
+
+/**
+ * 改写一整组：先移除这一组的全部原始行，再写入一条新的。
+ *
+ * 这样无论原本合并了几行，改完之后都只剩一条，数量就是用户在界面上看到的当天合计。
+ * 换种类或改单价也走这里：[gloveName] / [unitPrice] 是改完之后要保存的值。
+ * [quantity] <= 0 视为删除这一组。
+ */
+fun updateHomeGroup(
+    records: List<HomeWork>,
+    key: HomeKey,
+    gloveName: String,
+    unitPrice: Double,
+    quantity: Int,
+): List<HomeWork> {
+    val rest = records.filterNot { it.belongsTo(key) }
+    if (quantity <= 0) return rest
+    return rest + HomeWork(key.date, gloveName, unitPrice, quantity)
+}
+
 /** 按月份汇总（已按天合并）。日期字符串是 ISO 格式，可以直接前缀比较。 */
 fun summarize(month: YearMonth, homeWork: List<HomeWork>): MonthSummary {
     val prefix = month.toString()

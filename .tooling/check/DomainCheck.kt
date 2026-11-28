@@ -4,9 +4,13 @@ import com.mr5u.glovestatistics.DaySummary
 import com.mr5u.glovestatistics.HomeWork
 import com.mr5u.glovestatistics.MonthSummary
 import com.mr5u.glovestatistics.ReportLayout
+import com.mr5u.glovestatistics.belongsTo
+import com.mr5u.glovestatistics.deleteHomeGroup
+import com.mr5u.glovestatistics.key
 import com.mr5u.glovestatistics.mergeHomeWork
 import com.mr5u.glovestatistics.summarize
 import com.mr5u.glovestatistics.summarizeDay
+import com.mr5u.glovestatistics.updateHomeGroup
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -14,10 +18,12 @@ import java.time.YearMonth
  * 纯 Kotlin 的离线校验：只依赖 Domain.kt + ReportLayout.kt，不需要 Android 运行时。
  * 由 .tooling/domain-check.ps1 编译并运行。
  *
- * 覆盖三件容易出错、又没法靠眼睛看出来的事：
+ * 覆盖四件容易出错、又没法靠眼睛看出来的事：
  *  1. 同一天重复记录合并后的数量 / 金额是否正确；
- *  2. 月度统计（数量 / 收入 / 干活天数）是否与记录一致；
- *  3. 报表里每一列的文字会不会越过列边界（老版本「右边被截断」就是这里出的问题），
+ *  2. 界面上一行的「改 / 删」是否真的落到同一天同种类同单价的那一整组原始记录上
+ *     （老版本用 indexOf 匹配合并行，永远失配，点了没反应）；
+ *  3. 月度统计（数量 / 收入 / 干活天数）是否与记录一致；
+ *  4. 报表里每一列的文字会不会越过列边界（老版本「右边被截断」就是这里出的问题），
  *     以及导出的图是不是「只有家里手套计件明细这一张表」。
  */
 object DomainCheck {
@@ -37,12 +43,63 @@ object DomainCheck {
     @JvmStatic
     fun main(args: Array<String>) {
         mergeHome()
+        editDeleteGroup()
         summarizeFlow()
         parsing()
         storageRoundTrip()
         reportFits()
         reportHasOnlyDetailTable()
         println("ALL PASS ($passed 项断言)")
+    }
+
+    // ------------------------------------------------ 1.5 界面一行的「改 / 删」
+
+    /**
+     * 「记错账后修改 / 删除不管用」的回归测试。
+     *
+     * 记录页显示的是合并后的合计行；同一天同一手套同一单价记过两笔时，
+     * 这一行不是原始列表里的任何元素。老代码 `homeWork.indexOf(target)` 因此恒为 -1，
+     * 于是静默 return，用户看到的就是「点了没反应」。这里锁死正确行为：
+     * 改 / 删都必须按 (日期, 种类, 单价) 整组落到原始记录上。
+     */
+    private fun editDeleteGroup() {
+        val records = listOf(
+            HomeWork("2026-09-23", "22公分绿牛", 0.26, 600),
+            HomeWork("2026-09-23", "22公分绿牛", 0.26, 2),
+        )
+        val shown = summarizeDay(LocalDate.parse("2026-09-23"), records).homeRecords.single()
+        eq(602, shown.quantity, "界面上那一行应是当天合计 602 双")
+        check(records.none { it == shown }, "合并行不在原始列表里：老代码 indexOf 必然 -1")
+
+        val key = shown.key()
+        check(records.all { it.belongsTo(key) }, "两笔原始记录都属于这一组")
+
+        // 删除：整组都要删掉，否则剩下的行会合并回来，看着像「删了又回来」
+        check(deleteHomeGroup(records, key).isEmpty(), "删除一整组应把当天这两笔都删掉")
+
+        // 修改数量：整组收敛成一条，数量就是用户填的当天合计
+        val edited = updateHomeGroup(records, key, "22公分绿牛", 0.26, 500)
+        eq(1, edited.size, "改写整组后应只剩一条记录")
+        eq(500, edited[0].quantity, "改写后的数量应为 500 双")
+        eq(130.0, round2(summarizeDay(LocalDate.parse("2026-09-23"), edited).homeIncome), "改写后收入应为 130.00")
+
+        // 换种类 / 改单价同样按整组改写
+        val renamed = updateHomeGroup(records, key, "加绒劳保", 1.2, 10)
+        eq(1, renamed.size, "换种类后仍只剩一条")
+        eq("加绒劳保", renamed[0].gloveName, "种类应改成新名字")
+        eq(1.2, renamed[0].unitPrice, "单价应改成新值")
+        eq(12.0, round2(renamed[0].income), "改写后收入应为 12.00")
+
+        // 只影响这一组：别的日期、别的单价、别的手套都不能被连带删掉
+        val otherDay = HomeWork("2026-09-24", "22公分绿牛", 0.26, 5)
+        val otherPrice = HomeWork("2026-09-23", "22公分绿牛", 0.30, 3)
+        val otherGlove = HomeWork("2026-09-23", "加绒劳保", 1.2, 7)
+        val survivors = deleteHomeGroup(records + otherDay + otherPrice + otherGlove, key)
+        eq(3, survivors.size, "只该删掉当天这一组，其他记录必须原样保留")
+        check(survivors.containsAll(listOf(otherDay, otherPrice, otherGlove)), "其他记录内容不能被改动")
+
+        // 数量 <= 0 等价于删除（EditHomeDialog 本身不允许 0，这里是对函数契约的保证）
+        check(updateHomeGroup(records, key, "x", 1.0, 0).isEmpty(), "数量为 0 时应删除这一组")
     }
 
     /**

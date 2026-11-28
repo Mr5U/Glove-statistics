@@ -33,6 +33,40 @@ function Find-Jar([string]$group, [string]$artifact, [string]$version) {
     return $jar.FullName
 }
 
+# Pick a version "close to" the wanted one: exact if present, else the highest version that is
+# NOT newer than the wanted one, else the newest available. Gradle's cache cleanup deletes
+# versions the project no longer resolves; newer is not always safe (kotlin-reflect 2.4.0
+# cannot be loaded by the 2.2.x compiler).
+function Find-JarNear([string]$group, [string]$artifact, [string]$wanted) {
+    $dir = Join-Path (Join-Path $m $group) $artifact
+    if (-not (Test-Path $dir)) { return $null }
+    $max = $null
+    [void][version]::TryParse($wanted, [ref]$max)
+    $candidates = @()
+    foreach ($ver in Get-ChildItem $dir -Directory) {
+        $v = $null
+        if (-not [version]::TryParse($ver.Name, [ref]$v)) { continue }
+        $jar = Get-ChildItem $ver.FullName -Recurse -Filter '*.jar' |
+            Where-Object { $_.Name -notmatch '-(sources|javadoc)\.jar$' } |
+            Select-Object -First 1
+        if ($jar) { $candidates += [pscustomobject]@{ Version = $v; Path = $jar.FullName } }
+    }
+    if (-not $candidates) { return $null }
+    if ($max) {
+        $exact = $candidates | Where-Object { $_.Version -eq $max } | Select-Object -First 1
+        if ($exact) { return $exact.Path }
+        $below = $candidates | Where-Object { $_.Version -le $max } | Sort-Object Version -Descending | Select-Object -First 1
+        if ($below) { return $below.Path }
+    }
+    return ($candidates | Sort-Object Version -Descending | Select-Object -First 1).Path
+}
+
+function Get-JarVersion([string]$path) {
+    $m2 = [regex]::Match([System.IO.Path]::GetFileName($path), '-(\d+\.\d+(?:\.\d+)?[^/\\]*)\.jar$')
+    if ($m2.Success) { return $m2.Groups[1].Value }
+    return $null
+}
+
 # --- 1. Extract the real library jars from the Gradle cache -------------------
 Write-Host '=== step 1: extract real androidx/Compose jars from cache ===' -ForegroundColor Cyan
 & (Join-Path $PSScriptRoot 'extract-aars.ps1')
@@ -43,21 +77,32 @@ if ($realJars.Count -lt 30) {
 }
 
 # --- 2. Locate the Kotlin compiler + Compose compiler plugin ------------------
-$kotlinVersion = '2.0.21'
-$compilerJars = @(
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-compiler-embeddable' $kotlinVersion),
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-stdlib' '1.9.23'),
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-reflect' '1.9.23'),
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-daemon-embeddable' $kotlinVersion),
-    (Find-Jar 'org.jetbrains.intellij.deps' 'trove4j' '1.0.20200330'),
-    (Find-Jar 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.6.4'),
-    (Find-Jar 'org.jetbrains' 'annotations' '13.0')
-) | Where-Object { $_ }
+# Keep the compiler and the Compose plugin on the SAME version: the plugin must match the
+# compiler that applies it.
+$kotlinVersion = '2.2.21'
+$compiler = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-compiler-embeddable' $kotlinVersion
+if (-not $compiler) { throw 'kotlin-compiler-embeddable not found in the Gradle cache' }
+$resolvedKotlin = Get-JarVersion $compiler
+if (-not $resolvedKotlin) { $resolvedKotlin = $kotlinVersion }
 
-$composePlugin = Find-Jar 'org.jetbrains.kotlin' 'kotlin-compose-compiler-plugin-embeddable' $kotlinVersion
+$composePlugin = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-compose-compiler-plugin-embeddable' $resolvedKotlin
 if (-not $composePlugin) {
     throw "Compose compiler plugin not found in cache; without it @Composable code cannot be code-generated"
 }
+
+$stdlib = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-stdlib' $resolvedKotlin
+$reflect = Find-JarNear 'org.jetbrains.kotlin' 'kotlin-reflect' $resolvedKotlin
+$coroutines = Find-JarNear 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.9.0'
+$annotations = Find-JarNear 'org.jetbrains' 'annotations' '13.0'
+$compilerJars = @(
+    $compiler,
+    $stdlib,
+    $reflect,
+    (Find-JarNear 'org.jetbrains.kotlin' 'kotlin-daemon-embeddable' $resolvedKotlin),
+    (Find-JarNear 'org.jetbrains.intellij.deps' 'trove4j' '1.0.20200330'),
+    $coroutines,
+    $annotations
+) | Where-Object { $_ }
 
 # --- 3. Highest installed android-XX platform --------------------------------
 $sdkPlatforms = 'Z:\AiPlayModel\AndroidStudioSDK\platforms'
@@ -71,9 +116,9 @@ if (-not $androidJar) { throw "no android.jar found under $sdkPlatforms" }
 Write-Host "platform jar: $androidJar" -ForegroundColor DarkGray
 
 $libs = @(
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-stdlib' '1.9.23'),
-    (Find-Jar 'org.jetbrains.kotlin' 'kotlin-reflect' '1.9.23'),
-    (Find-Jar 'org.jetbrains.kotlinx' 'kotlinx-coroutines-core-jvm' '1.6.4'),
+    $stdlib,
+    $reflect,
+    $coroutines,
     $androidJar
 ) | Where-Object { $_ }
 
@@ -93,8 +138,8 @@ package com.mr5u.glovestatistics
 object BuildConfig {
     const val APPLICATION_ID: String = "com.mr5u.glovestatistics"
     const val BUILD_TYPE: String = "release"
-    const val VERSION_CODE: Int = 5
-    const val VERSION_NAME: String = "0.5.0"
+    const val VERSION_CODE: Int = 6
+    const val VERSION_NAME: String = "0.5.1"
 }
 '@
 Set-Content -LiteralPath $stubFile -Value $stubSource -Encoding UTF8
